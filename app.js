@@ -21,7 +21,7 @@
     more: 'M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
     chevron: 'M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z',
     check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
-    handle: 'M20 9H4v2h16V9zM4 15h16v-2H4v2z',
+    handle: 'M4 9h16V7H4v2zm0 4h16v-2H4v2zm0 4h16v-2H4v2z',
     memo: 'M3 18h12v-2H3v2zM3 6v2h18V6H3zm0 7h18v-2H3v2z',
     list: 'M22 7h-9v2h9V7zm0 8h-9v2h9v-2zM5.54 11L2 7.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 11zm0 8L2 15.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 19z',
   };
@@ -265,8 +265,8 @@
 
   const doneOpen = new Set();   // 「実行済み」を開いているタブ（保存しない＝起動時は閉じている）
   let editing = null;           // 編集中の項目 { ta, id, tabId }
-  let openRow = null;           // 左スワイプで開いている行
   let suppressNextClick = false;
+  let endInputOnClick = false;  // 入力中に入力欄の外をタップした
 
   /* =========================================================
    * 描画
@@ -306,14 +306,15 @@
     titlebar.replaceChildren(h('h1', { class: 'title', text: t.title, onclick: editTitle }));
   }
 
-  function editTitle() {
+  function editTitle(selectAll) {
     const t = activeTab();
     const ta = h('textarea', { class: 'title-edit', rows: '1', enterkeyhint: 'done', 'aria-label': 'タイトル' });
     ta.value = t.title;
     titlebar.replaceChildren(ta);
     autoGrow(ta);
     ta.focus();
-    caretToEnd(ta);
+    if (selectAll === true) ta.select();
+    else caretToEnd(ta);
     let finished = false;
     const commit = () => {
       if (finished) return;
@@ -330,7 +331,6 @@
 
   function renderContent() {
     flushEdit();
-    openRow = null;
     const t = activeTab();
     fab.hidden = t.type !== 'list';
     if (t.type === 'memo') renderMemo(t);
@@ -357,7 +357,6 @@
   /* ---------- リスト ---------- */
   function renderList(t) {
     flushEdit();
-    openRow = null;
     const parts = [];
     if (t.todo.length) {
       const card = h('div', { class: 'card todo-card' });
@@ -382,15 +381,7 @@
     content.replaceChildren(...parts);
   }
 
-  function actionBtn(label, act, danger) {
-    return h('button', { type: 'button', class: danger ? 'danger' : null, dataset: { act } }, label);
-  }
-
   function buildRow(item, role, parent) {
-    const acts = [];
-    if (role === 'todoParent') acts.push(actionBtn('インデント', 'indent'), actionBtn('削除', 'delete', true));
-    else if (role === 'todoChild') acts.push(actionBtn('インデント解除', 'outdent'), actionBtn('削除', 'delete', true));
-    else acts.push(actionBtn('削除', 'delete', true));
     const child = role === 'todoChild' || role === 'doneChild';
     const check = h('div', { class: 'check', dataset: { act: 'toggle' }, role: 'checkbox', 'aria-checked': String(item.done) },
       h('div', { class: 'ring' }), icon('check'));
@@ -398,15 +389,16 @@
       class: 'row' + (child ? ' child' : '') + (item.done ? ' done' : ''),
       dataset: { id: item.id, role, pid: parent ? parent.id : null },
     },
-      h('div', { class: 'actions' }, acts),
-      h('div', { class: 'row-main' }, check, h('div', { class: 'text', dataset: { act: 'edit' }, text: item.text })));
+      h('div', { class: 'row-main' },
+        check,
+        h('div', { class: 'text', dataset: { act: 'edit' }, text: item.text }),
+        h('div', { class: 'handle', 'aria-label': '長押しで並び替え' }, icon('handle'))));
   }
 
   function doneLabel(t) { return `実行済み（${doneCount(t)}件）`; }
 
   function buildDoneHead(t) {
     return h('div', { class: 'row done-head', dataset: { role: 'doneHead' } },
-      h('div', { class: 'actions' }, actionBtn('実行済みの項目を削除する', 'clearDone', true)),
       h('div', { class: 'row-main', dataset: { act: 'toggleDone' } },
         h('div', { class: 'chev' }, icon('chevron')),
         h('div', { class: 'done-label', text: doneLabel(t) })));
@@ -455,7 +447,6 @@
     const row = rowEl(id);
     if (!f || !row) return;
     if (editing && editing.id === id) return;
-    closeOpenRow();
     const textEl = row.querySelector('.text');
     const ta = h('textarea', { class: 'text', rows: '1', enterkeyhint: f.item.done ? 'done' : 'next', 'aria-label': '項目' });
     ta.value = f.item.text;
@@ -631,25 +622,37 @@
   }
 
   /* =========================================================
-   * タップ・スワイプ・長押しドラッグ
+   * タップ・長押し・ドラッグ・タブ切り替えのスワイプ
    * ========================================================= */
-  function closeOpenRow() {
-    if (!openRow) return;
-    const main = openRow.querySelector('.row-main');
-    if (main) main.style.transform = '';
-    openRow = null;
-  }
+  const isTyping = () => {
+    const a = document.activeElement;
+    return !!a && a.tagName === 'TEXTAREA';
+  };
 
-  // 開いている行以外に触れたら閉じる（そのタップは他の操作にしない）
+  const vibrate = (ms) => {
+    if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (_) { /* noop */ } }
+  };
+
+  // 入力中に入力欄の外をタップしたら、入力を終えるだけにする（ほかの操作はしない）
   document.addEventListener('pointerdown', (e) => {
     suppressNextClick = false;
-    if (openRow && !openRow.contains(e.target)) {
-      closeOpenRow();
-      suppressNextClick = true;
+    endInputOnClick = false;
+    const a = document.activeElement;
+    if (a && a.tagName === 'TEXTAREA' && !a.contains(e.target)) {
+      e.preventDefault(); // ここでフォーカスを移さない（確定は click で行う）
+      endInputOnClick = true;
     }
   }, true);
 
   document.addEventListener('click', (e) => {
+    if (endInputOnClick) {
+      endInputOnClick = false;
+      const a = document.activeElement;
+      if (a && a.tagName === 'TEXTAREA') a.blur();
+      e.stopPropagation();
+      e.preventDefault();
+      return;
+    }
     if (suppressNextClick) {
       suppressNextClick = false;
       e.stopPropagation();
@@ -665,15 +668,9 @@
   content.addEventListener('click', (e) => {
     const t = activeTab();
     if (t.type !== 'list') return;
-    const actBtn = e.target.closest('.actions button');
-    if (actBtn) {
-      if (!actBtn.disabled) doAction(actBtn.dataset.act, actBtn.closest('.row'));
-      return;
-    }
     const row = e.target.closest('.row');
     if (row) {
-      if (row === openRow) { closeOpenRow(); return; }
-      if (e.target.closest('textarea')) return;
+      if (e.target.closest('textarea') || e.target.closest('.handle')) return;
       if (row.classList.contains('done-head')) {
         if (doneOpen.has(t.id)) doneOpen.delete(t.id); else doneOpen.add(t.id);
         renderList(t);
@@ -687,88 +684,98 @@
     if (e.target.closest('.blank')) addNewItem();
   });
 
-  let g = null; // 進行中のジェスチャー
+  /* ---------- 長押し：つまみ＝並び替え、文字＝メニュー ---------- */
+  let g = null;
 
   content.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (g || activeTab().type !== 'list') return;
-    if (editing && e.target.closest('.blank')) e.preventDefault(); // 続けて入力するときキーボードを閉じない
+    if (g || activeTab().type !== 'list' || isTyping()) return;
     const row = e.target.closest('.row');
-    if (!row || e.target.closest('textarea') || e.target.closest('.actions')) return;
-    g = { pid: e.pointerId, row, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, mode: 'pending' };
-    if (!row.classList.contains('done-head')) g.timer = setTimeout(startDrag, LONG_PRESS_MS);
+    if (!row) return;
+    let kind = null;
+    if (e.target.closest('.handle')) kind = 'drag';
+    else if (row.classList.contains('done-head') || e.target.closest('.text')) kind = 'menu';
+    if (!kind) return;
+    g = { pid: e.pointerId, row, kind, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, mode: 'pending' };
+    g.timer = setTimeout(kind === 'drag' ? startDrag : startMenu, LONG_PRESS_MS);
   });
 
   document.addEventListener('pointermove', (e) => {
     if (!g || e.pointerId !== g.pid) return;
     g.x = e.clientX; g.y = e.clientY;
-    const dx = g.x - g.x0, dy = g.y - g.y0;
     if (g.mode === 'pending') {
-      if (Math.hypot(dx, dy) < SLOP) return;
-      clearTimeout(g.timer);
-      if (Math.abs(dx) > Math.abs(dy) && (dx < 0 || g.row === openRow)) beginSwipe();
-      else g.mode = 'scroll';
+      if (Math.hypot(g.x - g.x0, g.y - g.y0) >= SLOP) { clearTimeout(g.timer); g = null; }
+      return;
     }
-    if (g.mode === 'swipe') moveSwipe(dx);
-    else if (g.mode === 'drag') g.sorter.move(g.y);
+    if (g.mode === 'drag') g.sorter.move(g.y);
   });
 
   function endGesture(e) {
     if (!g || e.pointerId !== g.pid) return;
     clearTimeout(g.timer);
-    if (g.mode === 'swipe') endSwipe();
-    else if (g.mode === 'drag') { g.sorter.end(); suppressNextClick = true; }
+    if (g.mode === 'drag') { g.sorter.end(); suppressNextClick = true; }
+    else if (g.mode === 'menu') suppressNextClick = true;
     g = null;
   }
   document.addEventListener('pointerup', endGesture);
   document.addEventListener('pointercancel', endGesture);
 
-  // スワイプ・ドラッグ中はページのスクロールを止める
-  document.addEventListener('touchmove', (e) => {
-    if (g && (g.mode === 'swipe' || g.mode === 'drag')) e.preventDefault();
-  }, { passive: false });
+  function startMenu() {
+    if (!g || g.mode !== 'pending') return;
+    g.mode = 'menu';
+    vibrate(12);
+    openRowMenu(g.row, g.x, g.y);
+  }
 
-  function beginSwipe() {
-    const row = g.row;
-    if (openRow && openRow !== row) closeOpenRow();
+  /** 長押しで出す小さなメニュー */
+  function openRowMenu(row, x, y) {
     const t = activeTab();
-    const indentBtn = row.querySelector('[data-act="indent"]');
-    if (indentBtn) indentBtn.disabled = !canIndent(t, findItem(t, row.dataset.id));
-    g.mode = 'swipe';
-    g.main = row.querySelector('.row-main');
-    g.w = row.querySelector('.actions').offsetWidth;
-    g.base = openRow === row ? -g.w : 0;
-    g.main.style.transition = 'none';
-    if (editing) editing.ta.blur();
-  }
-
-  function moveSwipe(dx) {
-    const x = Math.max(-g.w - 24, Math.min(0, g.base + dx));
-    g.lastX = x;
-    g.main.style.transform = `translateX(${x}px)`;
-  }
-
-  function endSwipe() {
-    const x = g.lastX == null ? g.base : g.lastX;
-    g.main.style.transition = '';
-    if (x < -g.w / 2) {
-      g.main.style.transform = `translateX(${-g.w}px)`;
-      openRow = g.row;
+    let items;
+    const role = row.dataset.role;
+    if (role === 'doneHead') {
+      items = [{ label: '実行済みの項目を削除する', act: 'clearDone', danger: true }];
     } else {
-      g.main.style.transform = '';
-      if (openRow === g.row) openRow = null;
+      const f = findItem(t, row.dataset.id);
+      if (!f) return;
+      if (role === 'todoParent') {
+        items = [{ label: 'インデント', act: 'indent', disabled: !canIndent(t, f) }, { label: '削除', act: 'delete', danger: true }];
+      } else if (role === 'todoChild') {
+        items = [{ label: 'インデント解除', act: 'outdent' }, { label: '削除', act: 'delete', danger: true }];
+      } else {
+        items = [{ label: '削除', act: 'delete', danger: true }];
+      }
     }
-    suppressNextClick = true;
+    row.classList.add('pressed');
+    const box = h('div', { class: 'popup', role: 'menu' }, items.map((it) =>
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        class: 'popup-item' + (it.danger ? ' danger' : ''),
+        disabled: !!it.disabled,
+        onclick: () => { closeTopOverlay(); doAction(it.act, row); },
+      }, it.label)));
+    const node = h('div', { class: 'popup-layer' }, h('div', { class: 'popup-scrim', onclick: closeTopOverlay }), box);
+    openOverlay(node, () => row.classList.remove('pressed'));
+    // 指の近くに出す（画面からはみ出さないように）
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    const left = Math.max(12, Math.min(window.innerWidth - bw - 12, x - bw / 2));
+    let top = y + 12;
+    if (top + bh > window.innerHeight - 12) top = Math.max(12, y - bh - 12);
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
   }
+
+  // ドラッグ中・横スワイプ中はページのスクロールを止める
+  document.addEventListener('touchmove', (e) => {
+    if ((g && g.mode === 'drag') || (sw && sw.mode === 'h')) e.preventDefault();
+  }, { passive: false });
 
   function startDrag() {
     if (!g || g.mode !== 'pending') return;
     const t = activeTab();
-    if (editing) editing.ta.blur();
-    closeOpenRow();
     const id = g.row.dataset.id;
     const f = findItem(t, id);
-    if (!f || !rowEl(id)) { g.mode = 'scroll'; return; }
+    if (!f || !rowEl(id)) { g = null; return; }
     let groups, index, onDrop;
     if (!f.parent) {
       const arr = t[f.section];
@@ -787,14 +794,59 @@
         parent.children = state0 ? [...other, ...same] : [...same, ...other];
       };
     }
-    if (groups.some((gr) => !gr.length || gr.some((r) => !r))) { g.mode = 'scroll'; return; }
+    if (groups.some((gr) => !gr.length || gr.some((r) => !r))) { g = null; return; }
     g.mode = 'drag';
-    if (navigator.vibrate) { try { navigator.vibrate(18); } catch (_) { /* noop */ } }
+    vibrate(18);
     g.sorter = createSorter({
       groups, index, clientY: g.y, scroller: null,
       edges: () => ({ top: titlebar.getBoundingClientRect().bottom, bottom: window.innerHeight }),
       onDrop: (a, b) => { onDrop(a, b); save(); renderList(t); },
     });
+  }
+
+  /* ---------- 左右スワイプで隣のタブへ ---------- */
+  const EDGE = 20;
+  let sw = null;
+
+  document.addEventListener('pointerdown', (e) => {
+    sw = null;
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (overlays.length || isTyping()) return;
+    if (!e.target.closest('#app') || e.target.closest('.tabbar') || e.target.closest('.handle')) return;
+    if (e.clientX < EDGE || e.clientX > window.innerWidth - EDGE) return; // Android の戻るジェスチャーと区別
+    sw = { pid: e.pointerId, x0: e.clientX, y0: e.clientY, mode: 'pending' };
+  });
+
+  document.addEventListener('pointermove', (e) => {
+    if (!sw || e.pointerId !== sw.pid) return;
+    if (g && g.mode === 'drag') { sw = null; return; }
+    const dx = e.clientX - sw.x0, dy = e.clientY - sw.y0;
+    if (sw.mode === 'pending' && Math.hypot(dx, dy) >= SLOP) {
+      if (Math.abs(dx) > Math.abs(dy) * 1.5) sw.mode = 'h';
+      else { sw = null; return; } // 縦スクロール
+    }
+  });
+
+  document.addEventListener('pointerup', (e) => {
+    if (!sw || e.pointerId !== sw.pid) return;
+    const s = sw;
+    sw = null;
+    if (s.mode !== 'h' || isTyping() || (g && g.mode === 'drag')) return;
+    const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
+    if (Math.abs(dx) < window.innerWidth * 0.25 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+    suppressNextClick = true;
+    goAdjacentTab(dx < 0 ? 1 : -1);
+  });
+  document.addEventListener('pointercancel', (e) => { if (sw && e.pointerId === sw.pid) sw = null; });
+
+  function goAdjacentTab(dir) {
+    const i = state.tabs.findIndex((t) => t.id === state.activeId);
+    const next = state.tabs[i + dir];
+    if (!next) return; // その先にタブがない
+    switchTab(next.id);
+    content.classList.remove('slide-l', 'slide-r');
+    void content.offsetWidth;
+    content.classList.add(dir > 0 ? 'slide-l' : 'slide-r');
   }
 
   /**
@@ -876,7 +928,6 @@
     };
   }
 
-  fab.addEventListener('pointerdown', (e) => e.preventDefault()); // 入力中のキーボードを閉じない
   fab.addEventListener('click', addNewItem);
 
   /* =========================================================
@@ -901,6 +952,7 @@
     render();
     window.scrollTo(0, 0);
     scrollActiveTabIntoView();
+    editTitle(true); // すぐにタイトルを入力できるようにする（初期タイトルは全選択）
   }
 
   function deleteActiveTab() {
@@ -932,11 +984,11 @@
   const overlays = [];
   let skipPops = 0;
 
-  function openOverlay(node) {
+  function openOverlay(node, onClose) {
     if (editing) editing.ta.blur();
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     overlayRoot.append(node);
-    const o = { node, closing: false };
+    const o = { node, onClose, closing: false };
     overlays.push(o);
     history.pushState({ overlay: overlays.length }, '');
     node.getBoundingClientRect();
@@ -946,6 +998,7 @@
 
   function removeOverlay(o) {
     o.node.classList.remove('show');
+    if (o.onClose) o.onClose();
     setTimeout(() => o.node.remove(), 230);
   }
 

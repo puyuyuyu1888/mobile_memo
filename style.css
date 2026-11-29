@@ -209,7 +209,7 @@ svg { display: block; }
   flex: 1;
   min-width: 0;
   min-height: var(--row-h);
-  padding: 15px 16px 15px 0;
+  padding: 15px 4px 15px 0;
   font-size: 16px;
   line-height: 22px;
   white-space: pre-wrap;
@@ -236,23 +236,55 @@ textarea.text {
   -webkit-user-select: text;
 }
 
-/* 左スワイプで出るボタン */
-.actions {
+/* 並び替え用のつまみ（長押しで持ち上げる） */
+.handle {
+  flex: none;
+  width: 44px;
+  height: var(--row-h);
+  display: grid;
+  place-items: center;
+  color: #6f7377;
+  cursor: grab;
+}
+.row.lifted .handle { color: var(--text-sub); }
+
+/* 長押し中の行 */
+.row.pressed .row-main { background: #34343a; }
+
+/* 長押しメニュー */
+.popup-layer { position: fixed; inset: 0; z-index: 100; }
+.popup-scrim { position: absolute; inset: 0; }
+.popup {
   position: absolute;
-  top: 0; right: 0; bottom: 0;
-  display: flex;
+  min-width: 180px;
+  padding: 6px 0;
+  border-radius: 12px;
+  background: #3a3a3f;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .55);
+  opacity: 0;
+  transform: scale(.96);
+  transition: opacity .12s, transform .12s;
 }
-.actions button {
-  min-width: 80px;
-  padding: 0 14px;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 500;
+.popup-layer.show .popup { opacity: 1; transform: none; }
+.popup-item {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 20px;
+  text-align: left;
+  font-size: 15px;
   white-space: nowrap;
-  background: var(--neutral);
 }
-.actions button.danger { background: var(--danger); }
-.actions button:disabled { color: rgba(255, 255, 255, .35); background: #44474b; }
+.popup-item:active { background: rgba(255, 255, 255, .08); }
+.popup-item.danger { color: #f28b82; }
+.popup-item:disabled { color: #6f7377; }
+
+/* タブ切り替えのスワイプ */
+.titlebar, .content { touch-action: pan-y; }
+.content.slide-l { animation: slide-l .18s ease-out; }
+.content.slide-r { animation: slide-r .18s ease-out; }
+@keyframes slide-l { from { transform: translateX(32px); opacity: .4; } to { transform: none; opacity: 1; } }
+@keyframes slide-r { from { transform: translateX(-32px); opacity: .4; } to { transform: none; opacity: 1; } }
 
 /* ドラッグ中 */
 .row.lifted { z-index: 10; overflow: visible; }

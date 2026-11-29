@@ -1,6 +1,6 @@
 // Service Worker：アプリ本体をキャッシュしてオフラインで動作させる
 // アプリを更新したら CACHE の番号を上げる
-const CACHE = 'memo-v2';
+const CACHE = 'memo-v3';
 const ASSETS = [
   './',
   './index.html',
