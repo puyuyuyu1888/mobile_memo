@@ -291,6 +291,8 @@
    * DOM 参照・UI 状態
    * ========================================================= */
   const tabbar = document.getElementById('tabbar');
+  const tabsEl = document.getElementById('tabs');
+  const page = document.getElementById('page');
   const titlebar = document.getElementById('titlebar');
   const content = document.getElementById('content');
   const fab = document.getElementById('fab');
@@ -300,7 +302,6 @@
   const doneOpen = new Set();   // 「実行済み」を開いているタブ（保存しない＝起動時は閉じている）
   let editing = null;           // 編集中の項目 { ta, id, tabId }
   let suppressNextClick = false;
-  let endInputOnClick = false;  // 入力中に入力欄の外をタップした
 
   /* =========================================================
    * 描画
@@ -318,7 +319,7 @@
   }
 
   function renderTabs() {
-    const sl = tabbar.scrollLeft;
+    const sl = tabsEl.scrollLeft;
     const kids = [...state.tabs, REC_TAB].map((t) => {
       const n = badgeCount(t);
       return h('button', {
@@ -328,29 +329,46 @@
         onclick: () => switchTab(t.id),
       }, h('span', { class: 'tab-label', text: t.title }), n > 0 ? h('span', { class: 'badge', text: String(n) }) : null);
     });
-    const menuBtn = h('button', { class: 'menu-btn', type: 'button', 'aria-label': 'メニュー', onclick: openMenu }, icon('more'));
-    tabbar.replaceChildren(...kids, menuBtn);
-    tabbar.scrollLeft = sl;
+    tabsEl.replaceChildren(...kids);
+    tabsEl.scrollLeft = sl;
   }
 
-  function scrollActiveTabIntoView() {
-    const el = tabbar.querySelector('.tab.active');
+  /** 選んだタブをタブ列の中央に持ってくる（左右に余白があるので端のタブも中央に来る） */
+  // ブラウザの smooth スクロールは描き直しと同時だと止まることがあるので、自前で動かす
+  let tabScrollAnim = 0;
+  function centerActiveTab(smooth) {
+    const el = tabsEl.querySelector('.tab.active');
     if (!el) return;
-    const l = el.offsetLeft, r = l + el.offsetWidth;
-    if (l < tabbar.scrollLeft) tabbar.scrollLeft = l - 8;
-    else if (r > tabbar.scrollLeft + tabbar.clientWidth) tabbar.scrollLeft = r - tabbar.clientWidth + 8;
+    cancelAnimationFrame(tabScrollAnim);
+    const max = tabsEl.scrollWidth - tabsEl.clientWidth;
+    const to = Math.max(0, Math.min(max, el.offsetLeft + el.offsetWidth / 2 - tabsEl.clientWidth / 2));
+    const from = tabsEl.scrollLeft;
+    if (!smooth || Math.abs(to - from) < 1) { tabsEl.scrollLeft = to; return; }
+    const t0 = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / SLIDE_MS);
+      tabsEl.scrollLeft = from + (to - from) * (1 - Math.pow(1 - p, 3));
+      if (p < 1) tabScrollAnim = requestAnimationFrame(step);
+    };
+    tabScrollAnim = requestAnimationFrame(step);
+  }
+  tabsEl.addEventListener('touchstart', () => cancelAnimationFrame(tabScrollAnim), { passive: true });
+
+  /** タイトル部分を作る。preview は隣のタブを見せるための仮表示用（操作できない） */
+  function buildTitle(t, preview) {
+    if (t.type === 'recurring') {
+      // 定期タブのタイトルは固定。右に編集ボタンを置く
+      return h('div', { class: preview ? 'titlebar' : null },
+        h('div', { class: 'title-row' },
+          h('h1', { class: 'title fixed', text: t.title }),
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': '定期の編集', onclick: preview ? null : openRecEditor }, icon('edit'))));
+    }
+    return h('div', { class: preview ? 'titlebar' : null },
+      h('h1', { class: 'title', text: t.title, onclick: preview ? null : editTitle }));
   }
 
   function renderTitle() {
-    const t = activeTab();
-    if (t.type === 'recurring') {
-      // 定期タブのタイトルは固定。右に編集ボタンを置く
-      titlebar.replaceChildren(h('div', { class: 'title-row' },
-        h('h1', { class: 'title fixed', text: t.title }),
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': '定期の編集', onclick: openRecEditor }, icon('edit'))));
-      return;
-    }
-    titlebar.replaceChildren(h('h1', { class: 'title', text: t.title, onclick: editTitle }));
+    titlebar.replaceChildren(...buildTitle(activeTab(), false).childNodes);
   }
 
   function editTitle(selectAll) {
@@ -384,9 +402,10 @@
     else if (t.type === 'recurring') renderRecurring();
     else renderList(t);
   }
+  // 描画関数の第 2 引数 target は、スワイプ中に隣のタブを見せる仮の画面に描くときに使う
 
   /* ---------- メモ ---------- */
-  function renderMemo(t) {
+  function renderMemo(t, target = content) {
     const ta = h('textarea', { class: 'memo-text', placeholder: 'メモ', 'aria-label': 'メモ' });
     ta.value = t.text;
     ta.addEventListener('input', () => {
@@ -398,13 +417,13 @@
     card.addEventListener('click', (e) => {
       if (e.target === card) { ta.focus(); caretToEnd(ta); }
     });
-    content.replaceChildren(card);
+    target.replaceChildren(card);
     autoGrow(ta);
   }
 
   /* ---------- リスト ---------- */
-  function renderList(t) {
-    flushEdit();
+  function renderList(t, target = content) {
+    if (target === content) flushEdit();
     const parts = [];
     if (t.todo.length) {
       const card = h('div', { class: 'card todo-card' });
@@ -426,7 +445,7 @@
       parts.push(card);
     }
     parts.push(h('div', { class: 'blank', dataset: { act: 'blank' } }));
-    content.replaceChildren(...parts);
+    target.replaceChildren(...parts);
   }
 
   function buildRow(item, role, parent) {
@@ -681,26 +700,76 @@
     if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (_) { /* noop */ } }
   };
 
-  // 入力中に入力欄の外をタップしたら、入力を終えるだけにする（ほかの操作はしない）
+  /**
+   * 入力中に入力欄の外を押したとき：押した対象を pointerdown の時点で特定して覚えておき、
+   * 指を離したら「入力の確定・保存 → その操作」の順に実行する。
+   * （確定時の再描画やキーボードの開閉で要素や位置が変わっても、押した操作を失わない）
+   * keep: true の操作は、キーボードを閉じずにフォーカスを次の入力欄へ直接移す。
+   */
+  function resolveInputTap(target) {
+    const tab = target.closest('.tabbar .tab');
+    if (tab) return { run: () => switchTab(tab.dataset.id) };
+    if (target.closest('.menu-btn')) return { run: openMenu };
+    if (target.closest('#fab')) return { keep: true, run: addNewItem };
+    if (target.closest('#titlebar .title') && !target.closest('.title.fixed')) return { keep: true, run: () => editTitle() };
+    if (target.closest('#titlebar .icon-btn')) return { run: openRecEditor };
+    if (target.closest('#content')) {
+      const t = activeTab();
+      if (t.type === 'recurring') {
+        const chk = target.closest('.rec-row .check');
+        if (chk) { const key = chk.closest('.rec-row').dataset.key; return { run: () => toggleOccurrence(key) }; }
+        return { run: () => {} };
+      }
+      if (t.type === 'list') {
+        const row = target.closest('.row');
+        if (row && row.classList.contains('done-head')) {
+          return { run: () => { if (doneOpen.has(t.id)) doneOpen.delete(t.id); else doneOpen.add(t.id); renderList(t); } };
+        }
+        if (row && target.closest('.check')) { const id = row.dataset.id; return { run: () => toggleItem(id) }; }
+        if (row && target.closest('.text') && !(editing && editing.id === row.dataset.id)) {
+          const id = row.dataset.id;
+          return { keep: true, run: () => startEdit(id) };
+        }
+      }
+      return { run: () => {} }; // 空白など：入力を終えるだけ
+    }
+    // シートや定期の詳細画面のボタンなど：確定してから、押した要素をそのまま押す
+    const btn = target.closest('button, .chip, [role="button"]');
+    if (btn) return { run: () => { if (btn.isConnected && !btn.disabled) btn.click(); } };
+    return { run: () => {} };
+  }
+
+  let inputTap = null;
+
   document.addEventListener('pointerdown', (e) => {
     suppressNextClick = false;
-    endInputOnClick = false;
+    inputTap = null;
     const a = document.activeElement;
-    if (a && a.tagName === 'TEXTAREA' && !a.contains(e.target)) {
-      e.preventDefault(); // ここでフォーカスを移さない（確定は click で行う）
-      endInputOnClick = true;
-    }
+    if (!a || a.tagName !== 'TEXTAREA' || a.contains(e.target)) return;
+    if (e.target.closest('textarea, input')) return; // 別の入力欄はブラウザに任せる
+    e.preventDefault(); // フォーカスを今は動かさない（キーボードを閉じない）
+    inputTap = { pid: e.pointerId, x0: e.clientX, y0: e.clientY, action: resolveInputTap(e.target) };
+  }, true);
+
+  document.addEventListener('pointermove', (e) => {
+    if (inputTap && e.pointerId === inputTap.pid &&
+      Math.hypot(e.clientX - inputTap.x0, e.clientY - inputTap.y0) >= SLOP) inputTap = null; // スクロールなど
+  }, true);
+  document.addEventListener('pointercancel', () => { inputTap = null; }, true);
+
+  document.addEventListener('pointerup', (e) => {
+    const it = inputTap;
+    inputTap = null;
+    if (!it || e.pointerId !== it.pid) return;
+    if (g && g.mode !== 'pending') return;      // 長押しメニュー・並び替えになった
+    if (sw && sw.mode === 'h') return;          // タブ切り替えのスワイプ
+    suppressNextClick = true;                   // このあと来る click は使わない
+    const a = document.activeElement;
+    if (!it.action.keep && a && a.tagName === 'TEXTAREA') a.blur(); // 確定・保存してキーボードを閉じる
+    it.action.run();                            // keep の操作は、フォーカスを次の入力欄へ直接移す
   }, true);
 
   document.addEventListener('click', (e) => {
-    if (endInputOnClick) {
-      endInputOnClick = false;
-      const a = document.activeElement;
-      if (a && a.tagName === 'TEXTAREA') a.blur();
-      e.stopPropagation();
-      e.preventDefault();
-      return;
-    }
     if (suppressNextClick) {
       suppressNextClick = false;
       e.stopPropagation();
@@ -750,13 +819,16 @@
   function bindPress(root, { enabled, kindOf, startDrag, openMenu }) {
     root.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (g || isTyping() || (enabled && !enabled())) return;
+      if (g || (enabled && !enabled())) return;
       const k = kindOf(e);
       if (!k) return;
       const st = { pid: e.pointerId, row: k.row, kind: k.kind, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, mode: 'pending' };
       g = st;
       st.timer = setTimeout(() => {
         if (g !== st || st.mode !== 'pending') return;
+        inputTap = null;
+        if (isTyping()) document.activeElement.blur(); // 入力を確定・保存してキーボードを閉じる
+        if (!st.row.isConnected) { g = null; return; }  // 確定で行が消えた（空の項目）
         if (st.kind === 'drag') {
           const sorter = startDrag(st.row, st.y);
           if (!sorter) { g = null; return; }
@@ -881,49 +953,157 @@
     openMenu: openRowMenu,
   });
 
-  /* ---------- 左右スワイプで隣のタブへ ---------- */
+  /* ---------- 左右スワイプで隣のタブへ（指に合わせて本文が動く） ---------- */
   const EDGE = 20;
+  const SLIDE_MS = 250;
+  const SLIDE_EASE = 'cubic-bezier(.2, .8, .2, 1)';
   let sw = null;
+  let sliding = false; // 切り替えのアニメーション中
+
+  /** テキストを選択中（選択範囲のつまみを動かしている）か */
+  function hasTextSelection() {
+    const a = document.activeElement;
+    if (a && a.tagName === 'TEXTAREA' && a.selectionStart !== a.selectionEnd) return true;
+    const s = window.getSelection && window.getSelection();
+    return !!s && !s.isCollapsed && String(s).length > 0;
+  }
 
   document.addEventListener('pointerdown', (e) => {
     sw = null;
-    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (overlays.length || isTyping()) return;
-    if (!e.target.closest('#app') || e.target.closest('.tabbar') || e.target.closest('.handle')) return;
+    if (sliding || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (overlays.length) return; // シート・定期の編集画面などでは切り替えない
+    if (!e.target.closest('#page') || e.target.closest('.handle')) return;
     if (e.clientX < EDGE || e.clientX > window.innerWidth - EDGE) return; // Android の戻るジェスチャーと区別
     sw = { pid: e.pointerId, x0: e.clientX, y0: e.clientY, mode: 'pending' };
   });
 
   document.addEventListener('pointermove', (e) => {
     if (!sw || e.pointerId !== sw.pid) return;
-    if (g && g.mode === 'drag') { sw = null; return; }
+    if (g && g.mode === 'drag') { cancelSwipe(); return; }
     const dx = e.clientX - sw.x0, dy = e.clientY - sw.y0;
-    if (sw.mode === 'pending' && Math.hypot(dx, dy) >= SLOP) {
-      if (Math.abs(dx) > Math.abs(dy) * 1.5) sw.mode = 'h';
+    if (sw.mode === 'pending') {
+      if (Math.hypot(dx, dy) < SLOP) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.5 && !hasTextSelection()) beginSwipe();
       else { sw = null; return; } // 縦スクロール
     }
+    if (sw.mode === 'h') moveSwipe(dx);
   });
 
   document.addEventListener('pointerup', (e) => {
     if (!sw || e.pointerId !== sw.pid) return;
     const s = sw;
     sw = null;
-    if (s.mode !== 'h' || isTyping() || (g && g.mode === 'drag')) return;
-    const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
-    if (Math.abs(dx) < window.innerWidth * 0.25 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+    if (s.mode !== 'h') return;
     suppressNextClick = true;
-    goAdjacentTab(dx < 0 ? 1 : -1);
+    const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
+    const ok = s.next && !(g && g.mode === 'drag') &&
+      Math.abs(dx) >= window.innerWidth * 0.25 && Math.abs(dx) > Math.abs(dy) * 1.5 && Math.sign(dx) === -s.dir;
+    if (ok) finishSwipe(s); else revertSwipe(s);
   });
-  document.addEventListener('pointercancel', (e) => { if (sw && e.pointerId === sw.pid) sw = null; });
+  document.addEventListener('pointercancel', (e) => {
+    if (sw && e.pointerId === sw.pid) cancelSwipe();
+  });
+
+  function cancelSwipe() {
+    const s = sw;
+    sw = null;
+    if (s && s.mode === 'h') revertSwipe(s);
+  }
+
+  function beginSwipe() {
+    sw.mode = 'h';
+    sw.peeks = {};
+    page.style.transition = 'none';
+    page.style.willChange = 'transform';
+  }
+
+  /** 隣のタブの本文を、横から見せるための仮の画面を作る */
+  function buildPeek(tabId, dir) {
+    const t = getTab(tabId);
+    const top = Math.max(0, tabbar.getBoundingClientRect().bottom);
+    const peekContent = h('div', { class: 'content' });
+    const peek = h('div', { class: 'peek', style: `top:${top}px` }, buildTitle(t, true), peekContent);
+    document.body.append(peek);
+    if (t.type === 'memo') renderMemo(t, peekContent);
+    else if (t.type === 'list') renderList(t, peekContent);
+    else {
+      renderRecurring(peekContent);
+      const target = peekContent.querySelector('.rec-row:not(.done)');
+      const label = target && peekContent.querySelector(`.rec-date[data-date="${CSS.escape(target.dataset.date)}"]`);
+      if (label) peek.scrollTop = label.offsetTop - peek.querySelector('.titlebar').offsetHeight - 4;
+    }
+    peek.style.transform = `translateX(${dir * window.innerWidth}px)`;
+    return peek;
+  }
+
+  function moveSwipe(dx) {
+    const dir = dx < 0 ? 1 : -1; // 1: 右のタブへ、-1: 左のタブへ
+    const order = tabOrder();
+    const next = order[order.indexOf(state.activeId) + dir];
+    sw.dir = dir;
+    sw.next = next;
+    for (const [d, p] of Object.entries(sw.peeks)) if (Number(d) !== dir) p.style.visibility = 'hidden';
+    if (!next) {
+      // その先にタブがない：ゴムのように少しだけ動く
+      const x = dir < 0 ? Math.min(dx * 0.3, 60) : Math.max(dx * 0.3, -60);
+      page.style.transform = `translateX(${x}px)`;
+      return;
+    }
+    if (!sw.peeks[dir]) sw.peeks[dir] = buildPeek(next, dir);
+    const peek = sw.peeks[dir];
+    peek.style.visibility = '';
+    page.style.transform = `translateX(${dx}px)`;
+    peek.style.transform = `translateX(${dx + dir * window.innerWidth}px)`;
+  }
+
+  function cleanupPeeks(s) {
+    for (const p of Object.values(s.peeks || {})) p.remove();
+  }
+
+  /** 条件を満たさなかった：元のタブにスライドして戻る */
+  function revertSwipe(s) {
+    sliding = true;
+    page.style.transition = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`;
+    page.style.transform = '';
+    const peek = s.peeks && s.peeks[s.dir];
+    if (peek) {
+      peek.style.transition = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`;
+      peek.style.transform = `translateX(${s.dir * window.innerWidth}px)`;
+    }
+    setTimeout(() => {
+      page.style.transition = '';
+      page.style.willChange = '';
+      cleanupPeeks(s);
+      sliding = false;
+    }, SLIDE_MS + 20);
+  }
+
+  /** 条件を満たした：隣のタブがスライドして出てくる */
+  function finishSwipe(s) {
+    sliding = true;
+    // 切り替える前に入力内容を確定して保存し、キーボードを閉じる
+    const a = document.activeElement;
+    if (a && a.tagName === 'TEXTAREA') a.blur();
+    const peek = s.peeks[s.dir];
+    const W = window.innerWidth;
+    page.style.transition = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`;
+    page.style.transform = `translateX(${-s.dir * W}px)`;
+    peek.style.transition = `transform ${SLIDE_MS}ms ${SLIDE_EASE}`;
+    peek.style.transform = 'translateX(0)';
+    setTimeout(() => {
+      page.style.transition = 'none';
+      page.style.transform = '';
+      page.style.willChange = '';
+      sliding = false;
+      switchTab(s.next, { animate: false });
+      cleanupPeeks(s);
+    }, SLIDE_MS + 10);
+  }
 
   function goAdjacentTab(dir) {
     const order = tabOrder();
     const next = order[order.indexOf(state.activeId) + dir];
-    if (!next) return; // その先にタブがない
-    switchTab(next);
-    content.classList.remove('slide-l', 'slide-r');
-    void content.offsetWidth;
-    content.classList.add(dir > 0 ? 'slide-l' : 'slide-r');
+    if (next) switchTab(next);
   }
 
   /**
@@ -1006,19 +1186,32 @@
   }
 
   fab.addEventListener('click', addNewItem);
+  document.getElementById('menuBtn').addEventListener('click', openMenu);
 
   /* =========================================================
    * タブ操作
    * ========================================================= */
-  function switchTab(id) {
-    if (id === state.activeId) return;
-    if (editing) editing.ta.blur();
+  /**
+   * タブを切り替える。毎回本文の一番上から表示する（定期タブは直近の未実行の予定の位置）。
+   * animate: タップで切り替えたときに、位置関係に合わせた向きでスライドさせる
+   */
+  function switchTab(id, { animate = true } = {}) {
+    if (id === state.activeId || sliding) return;
+    const a = document.activeElement;
+    if (a && a.tagName === 'TEXTAREA') a.blur(); // 入力を確定・保存
+    const order = tabOrder();
+    const dir = order.indexOf(id) > order.indexOf(state.activeId) ? 1 : -1;
     state.activeId = id;
     save();
     render();
     window.scrollTo(0, 0);
-    scrollActiveTabIntoView();
+    centerActiveTab(true);
     if (id === REC_ID) scrollRecToNext();
+    if (animate && page.animate) {
+      page.animate(
+        [{ transform: `translateX(${dir * 30}%)`, opacity: 0.35 }, { transform: 'none', opacity: 1 }],
+        { duration: SLIDE_MS, easing: SLIDE_EASE });
+    }
   }
 
   function createTab(type) {
@@ -1029,7 +1222,7 @@
     save();
     render();
     window.scrollTo(0, 0);
-    scrollActiveTabIntoView();
+    centerActiveTab(false);
     editTitle(true); // すぐにタイトルを入力できるようにする（初期タイトルは全選択）
   }
 
@@ -1046,7 +1239,7 @@
     save();
     render();
     window.scrollTo(0, 0);
-    scrollActiveTabIntoView();
+    centerActiveTab(false);
   }
 
   function restoreTab(entry) {
@@ -1082,10 +1275,22 @@
     setTimeout(() => o.node.remove(), 230);
   }
 
+  /*
+   * 戻る操作でアプリを閉じないよう、履歴を常に 1 つ積んでおく。
+   * Chrome はユーザー操作なしに積んだ履歴を戻る操作で飛ばすことがあるため、最初の操作のときに積む。
+   */
+  let backArmed = false;
+  function armBack() {
+    history.pushState({ app: 'base' }, '');
+    backArmed = true;
+  }
+  document.addEventListener('pointerdown', () => { if (!backArmed) armBack(); }, true);
+
   window.addEventListener('popstate', () => {
     if (skipPops > 0) { skipPops--; return; }
     const o = overlays.pop();
-    if (o) removeOverlay(o);
+    if (o) { removeOverlay(o); return; } // シート・ダイアログ・編集画面を 1 つ閉じる
+    armBack(); // 何も開いていない：何もせず、履歴を積み直す（アプリを閉じない）
   });
 
   function closeTopOverlay() {
@@ -1311,12 +1516,12 @@
   }
 
   /* ---------- メイン画面 ---------- */
-  function renderRecurring() {
+  function renderRecurring(target = content) {
     const occ = allOccurrences();
     const today = todayKey();
     const checks = state.recurring.checks;
     if (!occ.length) {
-      content.replaceChildren(h('div', {
+      target.replaceChildren(h('div', {
         class: 'rec-empty',
         text: state.recurring.rules.length ? '今年の予定はありません' : 'タイトル右の編集ボタンから、定期的な予定を登録できます',
       }));
@@ -1338,7 +1543,7 @@
       }, h('div', { class: 'row-main' }, checkEl(), h('div', { class: 'text', text: o.rule.name }))));
     }
     parts.push(h('div', { class: 'rec-spacer' }));
-    content.replaceChildren(...parts);
+    target.replaceChildren(...parts);
   }
 
   function toggleOccurrence(key) {
@@ -1408,15 +1613,25 @@
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': '戻る', onclick: closeTopOverlay }, icon('back')),
         h('div', { class: 'screen-title', text: titleText })),
       body);
-    openOverlay(node, onClose);
+    // タブ列は見えたまま、押せない状態にする（画面はタブ列の下に出す）
+    if (!openScreens) window.scrollTo(0, 0);
+    node.style.top = Math.max(0, tabbar.getBoundingClientRect().bottom) + 'px';
+    openScreens++;
+    document.body.classList.add('screen-open');
+    openOverlay(node, () => {
+      openScreens--;
+      if (!openScreens) document.body.classList.remove('screen-open');
+      if (onClose) onClose();
+    });
     return { node, body };
   }
+  let openScreens = 0;
 
   /** 編集画面：ルールの一覧 */
   function openRecEditor() {
     const scr = openScreen('定期の編集', () => {
       updateBadges();
-      if (state.activeId === REC_ID) renderRecurring();
+      if (state.activeId === REC_ID) { renderRecurring(); scrollRecToNext(); }
     });
     const list = h('div', { class: 'card rule-card' });
     const empty = h('div', { class: 'rec-empty', text: '右下の＋ボタンで、定期的な予定を登録します' });
@@ -1605,7 +1820,7 @@
             closeAllOverlays();
             render();
             window.scrollTo(0, 0);
-            scrollActiveTabIntoView();
+            centerActiveTab(false);
             if (state.activeId === REC_ID) scrollRecToNext();
           },
         },
@@ -1642,7 +1857,7 @@
   ensureTab();
   saveNow();
   render();
-  scrollActiveTabIntoView();
+  centerActiveTab(false);
   if (state.activeId === REC_ID) scrollRecToNext();
 
   if (navigator.storage && navigator.storage.persist) {

@@ -13,9 +13,16 @@
 </head>
 <body>
   <div id="app">
-    <nav id="tabbar" class="tabbar" aria-label="タブ"></nav>
-    <header id="titlebar" class="titlebar"></header>
-    <main id="content" class="content"></main>
+    <nav id="tabbar" class="tabbar" aria-label="タブ">
+      <div id="tabs" class="tabs"></div>
+      <button id="menuBtn" class="menu-btn" type="button" aria-label="メニュー">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+      </button>
+    </nav>
+    <div id="page" class="page">
+      <header id="titlebar" class="titlebar"></header>
+      <main id="content" class="content"></main>
+    </div>
   </div>
   <button id="fab" class="fab" type="button" aria-label="項目を追加" hidden>
     <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>

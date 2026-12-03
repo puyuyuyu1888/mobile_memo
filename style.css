@@ -16,7 +16,8 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
-html { background: var(--bg); }
+/* 一番上で下に引っぱっても再読み込みしない（ブラウザ・ホーム画面のアプリの両方） */
+html { background: var(--bg); overscroll-behavior: none; }
 
 body {
   margin: 0;
@@ -24,30 +25,62 @@ body {
   color: var(--text);
   font-family: system-ui, -apple-system, "Roboto", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
   font-size: 16px;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
+  overflow-x: hidden;
 }
 
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 svg { display: block; }
 
 #app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.page { flex: 1 0 auto; display: flex; flex-direction: column; }
 
 /* ---------- タブ列 ---------- */
 .tabbar {
   display: flex;
   align-items: stretch;
   height: 48px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
   border-bottom: 1px solid var(--line);
   padding-top: env(safe-area-inset-top);
   box-sizing: content-box;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  transition: opacity .2s;
 }
-.tabbar::-webkit-scrollbar { display: none; }
+/* タブはこの範囲で横スクロールする（「…」の下に潜り込まない） */
+.tabs {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+}
+.tabs::-webkit-scrollbar { display: none; }
+/* 端のタブも中央に来るように、左右に余白を入れる */
+.tabs::before, .tabs::after { content: ""; flex: none; width: 50%; }
+
+/* 定期の編集画面を開いている間は、タブ列を押せない */
+body.screen-open .tabbar { opacity: .4; pointer-events: none; }
+
+/* スワイプ中に見せる隣のタブ */
+.peek {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+  will-change: transform;
+}
+.peek .content { min-height: 100%; }
 
 .tab {
   flex: none;
@@ -61,7 +94,6 @@ svg { display: block; }
   font-weight: 500;
   white-space: nowrap;
 }
-.tab:first-child { margin-left: 4px; }
 .tab-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 .tab.active { color: var(--pink); }
 .tab.active::after {
@@ -85,13 +117,14 @@ svg { display: block; }
 }
 .tab.active .badge { background: rgba(244, 143, 177, .18); color: var(--pink); }
 
+/* 「…」は常に右端に固定 */
 .menu-btn {
   flex: none;
-  margin-left: auto;
   width: 48px;
   display: grid;
   place-items: center;
   color: var(--text-sub);
+  background: var(--bg);
 }
 
 /* ---------- タイトル（sticky） ---------- */
@@ -280,11 +313,7 @@ textarea.text {
 .popup-item:disabled { color: #6f7377; }
 
 /* タブ切り替えのスワイプ */
-.titlebar, .content { touch-action: pan-y; }
-.content.slide-l { animation: slide-l .18s ease-out; }
-.content.slide-r { animation: slide-r .18s ease-out; }
-@keyframes slide-l { from { transform: translateX(32px); opacity: .4; } to { transform: none; opacity: 1; } }
-@keyframes slide-r { from { transform: translateX(-32px); opacity: .4; } to { transform: none; opacity: 1; } }
+.page, .titlebar, .content { touch-action: pan-y; }
 
 /* ドラッグ中 */
 .row.lifted { z-index: 10; overflow: visible; }
