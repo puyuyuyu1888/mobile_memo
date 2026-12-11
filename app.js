@@ -4,9 +4,13 @@
    * 定数・ユーティリティ
    * ========================================================= */
   const STORAGE_KEY = 'memo-app-data';
-  const DATA_VERSION = 2;
+  const DATA_VERSION = 3;
   const REC_ID = 'recurring';
   const REC_TAB = { id: REC_ID, type: 'recurring', title: '定期' };
+  const DAILY_ID = 'daily';
+  const DAILY_TAB = { id: DAILY_ID, type: 'daily', title: '毎日' };
+  const FIXED_TABS = [DAILY_TAB, REC_TAB]; // 常にタブ列の右端に、この順で並ぶ
+  const isFixed = (id) => FIXED_TABS.some((t) => t.id === id);
   const TRASH_TTL = 24 * 60 * 60 * 1000;
   const LONG_PRESS_MS = 450;
   const SLOP = 10;
@@ -144,12 +148,21 @@
       !!r.checks && typeof r.checks === 'object' && !Array.isArray(r.checks);
   }
 
+  function validDaily(x) {
+    return !!x && typeof x === 'object' &&
+      Array.isArray(x.items) && x.items.every((i) => i && isStr(i.id) && isStr(i.name) &&
+        isDateKey(i.added) && (i.deleted == null || isDateKey(i.deleted))) &&
+      !!x.checks && typeof x.checks === 'object' && !Array.isArray(x.checks) &&
+      Object.entries(x.checks).every(([k, v]) => isDateKey(k) && Array.isArray(v) && v.every(isStr));
+  }
+
   function validData(d) {
     return !!d && typeof d === 'object' &&
       d.version === DATA_VERSION &&
       Array.isArray(d.tabs) && d.tabs.every(validTab) &&
       Array.isArray(d.trash) && d.trash.every((x) => x && typeof x.deletedAt === 'number' && validTab(x.tab)) &&
-      validRecurring(d.recurring);
+      validRecurring(d.recurring) &&
+      validDaily(d.daily);
   }
 
   /** 古い version のデータを今の形式に変換する（元のデータは失わない） */
@@ -158,6 +171,10 @@
     if (d.version === 1) {
       // v1 → v2：空の定期タブのデータを足すだけ
       d = { ...d, version: 2, recurring: { rules: [], checks: {} } };
+    }
+    if (d.version === 2) {
+      // v2 → v3：空の毎日タブのデータを足すだけ
+      d = { ...d, version: 3, daily: { items: [], checks: {} } };
     }
     return d;
   }
@@ -198,12 +215,20 @@
     })).filter((r) => r.name);
     const checks = {};
     for (const [k, v] of Object.entries(d.recurring.checks)) if (v === true) checks[k] = true;
-    const activeId = (d.activeId === REC_ID || tabs.some((t) => t.id === d.activeId)) ? d.activeId : (tabs[0] ? tabs[0].id : null);
-    return { version: DATA_VERSION, activeId, tabs, trash, recurring: { rules, checks } };
+    const items = d.daily.items
+      .map((i) => ({ id: i.id, name: cleanText(i.name), added: i.added, deleted: i.deleted || null }))
+      .filter((i, n, all) => i.name && all.findIndex((x) => x.id === i.id) === n);
+    const dailyChecks = {};
+    for (const [k, v] of Object.entries(d.daily.checks)) {
+      const ids = [...new Set(v)].filter((x) => items.some((i) => i.id === x));
+      if (ids.length) dailyChecks[k] = ids;
+    }
+    const activeId = (isFixed(d.activeId) || tabs.some((t) => t.id === d.activeId)) ? d.activeId : (tabs[0] ? tabs[0].id : null);
+    return { version: DATA_VERSION, activeId, tabs, trash, recurring: { rules, checks }, daily: { items, checks: dailyChecks } };
   }
 
   function emptyData() {
-    return { version: DATA_VERSION, activeId: null, tabs: [], trash: [], recurring: { rules: [], checks: {} } };
+    return { version: DATA_VERSION, activeId: null, tabs: [], trash: [], recurring: { rules: [], checks: {} }, daily: { items: [], checks: {} } };
   }
 
   function load() {
@@ -250,12 +275,12 @@
       state.activeId = t.id;
       save();
     }
-    if (state.activeId !== REC_ID && !state.tabs.some((t) => t.id === state.activeId)) state.activeId = state.tabs[0].id;
+    if (!isFixed(state.activeId) && !state.tabs.some((t) => t.id === state.activeId)) state.activeId = state.tabs[0].id;
   }
 
-  const getTab = (id) => (id === REC_ID ? REC_TAB : state.tabs.find((t) => t.id === id));
+  const getTab = (id) => FIXED_TABS.find((t) => t.id === id) || state.tabs.find((t) => t.id === id);
   const activeTab = () => getTab(state.activeId);
-  const tabOrder = () => [...state.tabs.map((t) => t.id), REC_ID]; // 定期タブは常に一番右
+  const tabOrder = () => [...state.tabs, ...FIXED_TABS].map((t) => t.id);
 
   function pendingCount(t) {
     let n = 0;
@@ -315,12 +340,13 @@
   function badgeCount(t) {
     if (t.type === 'list') return pendingCount(t);
     if (t.type === 'recurring') return recDueCount();
+    if (t.type === 'daily') return dailyPendingCount();
     return 0;
   }
 
   function renderTabs() {
     const sl = tabsEl.scrollLeft;
-    const kids = [...state.tabs, REC_TAB].map((t) => {
+    const kids = [...state.tabs, ...FIXED_TABS].map((t) => {
       const n = badgeCount(t);
       return h('button', {
         class: 'tab' + (t.id === state.activeId ? ' active' : ''),
@@ -356,15 +382,20 @@
 
   /** タイトル部分を作る。preview は隣のタブを見せるための仮表示用（操作できない） */
   function buildTitle(t, preview) {
-    if (t.type === 'recurring') {
-      // 定期タブのタイトルは固定。右に編集ボタンを置く
+    if (isFixed(t.id)) {
+      // 毎日・定期タブのタイトルは固定。右に編集ボタンを置く
       return h('div', { class: preview ? 'titlebar' : null },
         h('div', { class: 'title-row' },
           h('h1', { class: 'title fixed', text: t.title }),
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': '定期の編集', onclick: preview ? null : openRecEditor }, icon('edit'))));
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': `${t.title}の編集`, onclick: preview ? null : openTabEditor }, icon('edit'))));
     }
     return h('div', { class: preview ? 'titlebar' : null },
       h('h1', { class: 'title', text: t.title, onclick: preview ? null : editTitle }));
+  }
+
+  /** 固定タブのタイトル右の編集ボタン */
+  function openTabEditor() {
+    if (state.activeId === DAILY_ID) openDailyEditor(); else openRecEditor();
   }
 
   function renderTitle() {
@@ -398,11 +429,15 @@
     flushEdit();
     const t = activeTab();
     fab.hidden = t.type !== 'list';
-    if (t.type === 'memo') renderMemo(t);
-    else if (t.type === 'recurring') renderRecurring();
-    else renderList(t);
+    renderTabBody(t, content);
   }
-  // 描画関数の第 2 引数 target は、スワイプ中に隣のタブを見せる仮の画面に描くときに使う
+  /** target は本文、またはスワイプ中に隣のタブを見せる仮の画面 */
+  function renderTabBody(t, target) {
+    if (t.type === 'memo') renderMemo(t, target);
+    else if (t.type === 'recurring') renderRecurring(target);
+    else if (t.type === 'daily') renderDaily(target);
+    else renderList(t, target);
+  }
 
   /* ---------- メモ ---------- */
   function renderMemo(t, target = content) {
@@ -707,12 +742,14 @@
    * keep: true の操作は、キーボードを閉じずにフォーカスを次の入力欄へ直接移す。
    */
   function resolveInputTap(target) {
+    const inDaily = dailyEditor && dailyEditor.resolveTap(target);
+    if (inDaily) return inDaily;
     const tab = target.closest('.tabbar .tab');
     if (tab) return { run: () => switchTab(tab.dataset.id) };
     if (target.closest('.menu-btn')) return { run: openMenu };
     if (target.closest('#fab')) return { keep: true, run: addNewItem };
     if (target.closest('#titlebar .title') && !target.closest('.title.fixed')) return { keep: true, run: () => editTitle() };
-    if (target.closest('#titlebar .icon-btn')) return { run: openRecEditor };
+    if (target.closest('#titlebar .icon-btn')) return { run: openTabEditor };
     if (target.closest('#content')) {
       const t = activeTab();
       if (t.type === 'recurring') {
@@ -735,7 +772,16 @@
     }
     // シートや定期の詳細画面のボタンなど：確定してから、押した要素をそのまま押す
     const btn = target.closest('button, .chip, [role="button"]');
-    if (btn) return { run: () => { if (btn.isConnected && !btn.disabled) btn.click(); } };
+    if (btn) {
+      return {
+        run: () => {
+          if (!btn.isConnected || btn.disabled) return;
+          suppressNextClick = false; // この click は通し、あとから来る本物の click だけを無視する
+          btn.click();
+          suppressNextClick = true;
+        },
+      };
+    }
     return { run: () => {} };
   }
 
@@ -788,6 +834,12 @@
       // 定期のメイン画面でできるのは ○ でのチェックだけ
       const chk = e.target.closest('.rec-row .check');
       if (chk) toggleOccurrence(chk.closest('.rec-row').dataset.key);
+      return;
+    }
+    if (t.type === 'daily') {
+      // 毎日のメイン画面でできるのはトグルだけ（行のどこを押してもよい）
+      const r = e.target.closest('.daily-row');
+      if (r) toggleDailyRow(r);
       return;
     }
     if (t.type !== 'list') return;
@@ -1024,10 +1076,8 @@
     const peekContent = h('div', { class: 'content' });
     const peek = h('div', { class: 'peek', style: `top:${top}px` }, buildTitle(t, true), peekContent);
     document.body.append(peek);
-    if (t.type === 'memo') renderMemo(t, peekContent);
-    else if (t.type === 'list') renderList(t, peekContent);
-    else {
-      renderRecurring(peekContent);
+    renderTabBody(t, peekContent);
+    if (t.type === 'recurring') {
       const target = peekContent.querySelector('.rec-row:not(.done)');
       const label = target && peekContent.querySelector(`.rec-date[data-date="${CSS.escape(target.dataset.date)}"]`);
       if (label) peek.scrollTop = label.offsetTop - peek.querySelector('.titlebar').offsetHeight - 4;
@@ -1335,7 +1385,7 @@
   const MENU_ITEMS = [
     { label: '新規作成', icon: 'add', run: (s) => showNewView(s) },
     { label: 'タブの並び替え', icon: 'reorder', run: (s) => showReorderView(s) },
-    { label: 'タブの削除', icon: 'close', disabled: () => state.activeId === REC_ID, run: (s) => { s.close(); deleteActiveTab(); } },
+    { label: 'タブの削除', icon: 'close', disabled: () => isFixed(state.activeId), run: (s) => { s.close(); deleteActiveTab(); } },
     { label: 'ゴミ箱', icon: 'trash', run: (s) => showTrashView(s) },
     { label: 'エクスポート', icon: 'download', run: (s) => { exportData(); s.close(); } },
     { label: 'インポート', icon: 'upload', run: () => importInput.click() },
@@ -1761,6 +1811,279 @@
   }
 
   /* =========================================================
+   * 毎日タブ
+   * 項目: { id, name, added, deleted }（added / deleted は日付キー。deleted が null なら今もある項目）
+   * 記録: checks[日付] = チェック済みの項目 ID の一覧。日付が変わると、記録のない新しい日になる（＝リセット）
+   * ========================================================= */
+  /** その日に存在していた項目（並び順は編集画面のとおり） */
+  const dailyItemsOn = (date) => state.daily.items.filter((it) =>
+    it.name && it.added <= date && (!it.deleted || date < it.deleted));
+  const isDailyChecked = (date, id) => (state.daily.checks[date] || []).includes(id);
+  const dailyDoneCount = (date) => dailyItemsOn(date).filter((it) => isDailyChecked(date, it.id)).length;
+  const dailyPendingCount = () => dailyItemsOn(todayKey()).length - dailyDoneCount(todayKey());
+
+  function setDailyCheck(date, id, on) {
+    const checks = state.daily.checks;
+    const ids = (checks[date] || []).filter((x) => x !== id);
+    if (on) ids.push(id);
+    if (ids.length) checks[date] = ids; else delete checks[date];
+    save();
+  }
+
+  function dailyRow(it, date) {
+    const on = isDailyChecked(date, it.id);
+    return h('div', { class: 'row daily-row' + (on ? ' on' : ''), dataset: { id: it.id, date }, role: 'switch', 'aria-checked': String(on), 'aria-label': it.name },
+      h('div', { class: 'row-main' },
+        h('div', { class: 'text', text: it.name }),
+        h('div', { class: 'switch' }, h('div', { class: 'knob' }))));
+  }
+
+  /** 行のトグルを切り替える（メイン画面と履歴で共通）。並びは変えず、その行の表示だけ変える */
+  function toggleDailyRow(row) {
+    const { id, date } = row.dataset;
+    const on = !isDailyChecked(date, id);
+    setDailyCheck(date, id, on);
+    row.classList.toggle('on', on);
+    row.setAttribute('aria-checked', String(on));
+    updateBadges();
+  }
+
+  /* ---------- メイン画面 ---------- */
+  function renderDaily(target = content) {
+    const today = todayKey();
+    const items = dailyItemsOn(today);
+    target.replaceChildren(
+      h('div', { class: 'daily-today', text: dateLabel(today) }),
+      items.length
+        ? h('div', { class: 'card' }, items.map((it) => dailyRow(it, today)))
+        : h('div', { class: 'rec-empty', text: '右上の編集ボタンから項目を追加' }));
+  }
+
+  /* ---------- 項目の操作 ---------- */
+  function newDailyItem(afterId) {
+    const items = state.daily.items;
+    const it = { id: uid(), name: '', added: todayKey(), deleted: null };
+    const i = items.findIndex((x) => x.id === afterId);
+    items.splice(i < 0 ? items.length : i + 1, 0, it);
+    save();
+    return it;
+  }
+
+  /** 今日から消す。昨日までの履歴には残す（今日追加した項目は、残る日がないので完全に消す） */
+  function deleteDailyItem(id) {
+    const d = state.daily;
+    const it = d.items.find((x) => x.id === id);
+    if (!it) return;
+    const today = todayKey();
+    setDailyCheck(today, id, false);
+    if (!it.name || it.added >= today) {
+      d.items = d.items.filter((x) => x !== it);
+      for (const date of Object.keys(d.checks)) setDailyCheck(date, id, false);
+    } else it.deleted = today;
+    save();
+  }
+
+  /* ---------- 編集画面（［項目］と［履歴］） ---------- */
+  let dailyEditor = null; // 開いている間だけ { resolveTap, refresh }
+  const HISTORY_CHUNK = 60; // 履歴は下にスクロールするたびに、この日数ずつ描き足す
+
+  function openDailyEditor() {
+    let mode = 'items';
+    let cur = null; // 入力中の { ta, it, orig }
+    const scr = openScreen('毎日の編集', () => {
+      if (cur) { const ta = cur.ta; commit(cur); ta.blur(); }
+      dailyEditor = null;
+      updateBadges();
+      if (state.activeId === DAILY_ID) renderDaily();
+    });
+    const seg = (key, label) => h('button', { type: 'button', role: 'tab', dataset: { mode: key }, onclick: () => setMode(key) }, label);
+    const segs = h('div', { class: 'segments', role: 'tablist' }, seg('items', '項目'), seg('history', '履歴'));
+    scr.body.before(segs);
+    const list = h('div', { class: 'card' });
+    const empty = h('div', { class: 'rec-empty', text: '右下の＋ボタンで、毎日やることを追加します' });
+    const historyEl = h('div');
+    const add = h('button', { class: 'fab', type: 'button', 'aria-label': '項目を追加', onclick: () => addItem() }, icon('add', 28));
+    scr.body.append(list, empty, historyEl);
+    scr.node.append(add);
+
+    function setMode(m) {
+      mode = m;
+      for (const b of segs.children) {
+        b.classList.toggle('on', b.dataset.mode === m);
+        b.setAttribute('aria-selected', String(b.dataset.mode === m));
+      }
+      add.hidden = m !== 'items';
+      historyEl.hidden = m !== 'history';
+      if (m === 'items') buildItems();
+      else { list.hidden = empty.hidden = true; buildHistory(); }
+      scr.body.scrollTop = 0;
+    }
+
+    /* ［項目］ */
+    const findActive = (id) => state.daily.items.find((x) => x.id === id && !x.deleted);
+    const itemRow = (id) => list.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+    const buildItemRow = (it) => h('div', { class: 'row daily-item', dataset: { id: it.id } },
+      h('div', { class: 'row-main' },
+        h('div', { class: 'text', text: it.name }),
+        h('div', { class: 'handle', 'aria-label': '長押しで並び替え' }, icon('handle'))));
+    const showEmpty = () => {
+      const none = !list.querySelector('.row');
+      list.hidden = none;
+      empty.hidden = !none;
+    };
+    function buildItems() {
+      list.replaceChildren(...state.daily.items.filter((x) => !x.deleted).map(buildItemRow));
+      showEmpty();
+    }
+
+    function startItemEdit(id) {
+      const it = findActive(id), row = itemRow(id);
+      if (!it || !row || (cur && cur.it === it)) return;
+      const ta = h('textarea', { class: 'text', rows: '1', enterkeyhint: 'next', 'aria-label': '項目' });
+      ta.value = it.name;
+      const e = { ta, it, orig: it.name };
+      row.querySelector('.text').replaceWith(ta);
+      const prev = cur;
+      cur = e;
+      autoGrow(ta);
+      ta.addEventListener('input', () => {
+        // 空にしている途中は元の名前のままにしておく（過去の履歴の名前を失わないため）
+        it.name = cleanText(ta.value) || e.orig;
+        autoGrow(ta);
+        save();
+      });
+      onEnter(ta, () => {
+        if (!cleanText(ta.value)) { ta.blur(); return; }
+        it.name = cleanText(ta.value);
+        insertItem(newDailyItem(it.id), row);
+      });
+      ta.addEventListener('blur', () => commit(e));
+      ta.focus(); // 前の入力欄は blur で確定される（キーボードは開いたまま）
+      if (prev) commit(prev);
+      caretToEnd(ta);
+    }
+
+    /** 入力を確定する。空なら項目を削除する（リストと同じ） */
+    function commit(e) {
+      if (e.done) return;
+      e.done = true;
+      if (cur === e) cur = null;
+      const row = e.ta.closest('.row');
+      const name = cleanText(e.ta.value);
+      e.it.name = name || e.orig;
+      if (name) e.ta.replaceWith(h('div', { class: 'text', text: name }));
+      else {
+        deleteDailyItem(e.it.id);
+        if (row) row.remove();
+        showEmpty();
+      }
+      save();
+      updateBadges();
+    }
+
+    function insertItem(it, afterRow) {
+      const row = buildItemRow(it);
+      if (afterRow) afterRow.after(row); else list.append(row);
+      showEmpty();
+      startItemEdit(it.id);
+      row.scrollIntoView({ block: 'nearest' });
+    }
+    const addItem = () => insertItem(newDailyItem(), null);
+
+    list.addEventListener('click', (e) => {
+      const tx = e.target.closest('.text');
+      if (tx && tx.tagName !== 'TEXTAREA') startItemEdit(tx.closest('.row').dataset.id);
+    });
+
+    bindPress(list, {
+      kindOf: (e) => {
+        const row = e.target.closest('.row');
+        if (!row) return null;
+        if (e.target.closest('.handle')) return { kind: 'drag', row };
+        if (e.target.closest('.text')) return { kind: 'menu', row };
+        return null;
+      },
+      startDrag: (row, clientY) => {
+        const rows = [...list.querySelectorAll('.row')];
+        return createSorter({
+          groups: rows.map((x) => [x]),
+          index: rows.indexOf(row),
+          clientY,
+          scroller: scr.body,
+          edges: () => { const b = scr.body.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; },
+          onDrop: (a, b) => {
+            // 削除済みの項目（履歴用）の位置はそのままにして、今ある項目だけを並べ替える
+            const act = state.daily.items.filter((x) => !x.deleted);
+            act.splice(b, 0, act.splice(a, 1)[0]);
+            state.daily.items = state.daily.items.map((x) => (x.deleted ? x : act.shift()));
+            save();
+            buildItems();
+          },
+        });
+      },
+      openMenu: (row, x, y) => {
+        row.classList.add('pressed');
+        openPopupMenu([{ label: '削除', danger: true, run: () => { deleteDailyItem(row.dataset.id); buildItems(); updateBadges(); } }],
+          x, y, () => row.classList.remove('pressed'));
+      },
+    });
+
+    /* ［履歴］ */
+    let shown = 0; // 今日から何日前まで描いたか
+    let firstDay = null;
+    const countText = (date) => `${dailyDoneCount(date)}/${dailyItemsOn(date).length}`;
+    function appendDays(n) {
+      const t = parseKey(todayKey());
+      for (let i = 0; i < n && firstDay; i++) {
+        const x = new Date(t.y, t.m - 1, t.d - shown);
+        const date = dateKey(x.getFullYear(), x.getMonth() + 1, x.getDate());
+        if (date < firstDay) return;
+        shown++;
+        const items = dailyItemsOn(date);
+        historyEl.append(h('section', { class: 'daily-day' },
+          h('div', { class: 'rec-date' + (shown === 1 ? ' today' : '') },
+            h('span', { text: dateLabel(date) }), h('span', { class: 'daily-count', text: countText(date) })),
+          items.length ? h('div', { class: 'card' }, items.map((it) => dailyRow(it, date))) : null));
+      }
+    }
+    function buildHistory() {
+      const days = Math.max(HISTORY_CHUNK, shown);
+      shown = 0;
+      historyEl.replaceChildren();
+      firstDay = state.daily.items.filter((x) => x.name).map((x) => x.added).sort()[0] || null;
+      if (firstDay) appendDays(days);
+      else historyEl.append(h('div', { class: 'rec-empty', text: '項目を追加すると、ここに毎日の結果が並びます' }));
+    }
+    historyEl.addEventListener('click', (e) => {
+      const row = e.target.closest('.daily-row');
+      if (!row) return;
+      toggleDailyRow(row);
+      row.closest('.daily-day').querySelector('.daily-count').textContent = countText(row.dataset.date);
+    });
+    scr.body.addEventListener('scroll', () => {
+      if (mode === 'history' && scr.body.scrollTop + scr.body.clientHeight > scr.body.scrollHeight - 1000) appendDays(HISTORY_CHUNK);
+    }, { passive: true });
+
+    dailyEditor = {
+      /** 入力中に外を押したとき、キーボードを開いたまま次の入力へ移る操作 */
+      resolveTap(target) {
+        if (add.contains(target)) return { keep: true, run: addItem };
+        const tx = target.closest('.daily-item .text');
+        if (tx) { const id = tx.closest('.row').dataset.id; return { keep: true, run: () => startItemEdit(id) }; }
+        return null;
+      },
+      /** 日付が変わったとき */
+      refresh() {
+        if (mode !== 'history') return;
+        const y = scr.body.scrollTop;
+        buildHistory();
+        scr.body.scrollTop = y;
+      },
+    };
+    setMode('items');
+  }
+
+  /* =========================================================
    * エクスポート・インポート
    * ========================================================= */
   function ymd(d = new Date()) {
@@ -1773,7 +2096,7 @@
     saveNow();
     const data = {
       app: 'memo', version: DATA_VERSION, exportedAt: new Date().toISOString(),
-      activeId: state.activeId, tabs: state.tabs, trash: state.trash, recurring: state.recurring,
+      activeId: state.activeId, tabs: state.tabs, trash: state.trash, recurring: state.recurring, daily: state.daily,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1805,7 +2128,7 @@
     }
     openDialog({
       title: 'データを置き換えますか？',
-      message: '今あるすべてのタブ（定期を含む）とゴミ箱が、選んだファイルの内容に置き換わります。',
+      message: '今あるすべてのタブ（毎日・定期を含む）とゴミ箱が、選んだファイルの内容に置き換わります。',
       buttons: [
         { label: 'キャンセル' },
         {
@@ -1836,19 +2159,30 @@
   });
 
   let lastDay = todayKey();
+  /** 日付が変わっていたら、毎日タブをリセットし（新しい日の表示にする）、件数と表示を更新する */
+  function checkDay() {
+    const d = todayKey();
+    if (d === lastDay) return;
+    lastDay = d;
+    updateBadges();
+    if (state.activeId === REC_ID && !overlays.length) { renderRecurring(); scrollRecToNext(); }
+    if (state.activeId === DAILY_ID) renderDaily();
+    if (dailyEditor) dailyEditor.refresh();
+  }
+  /** 開いたままでも 0 時ちょうどに切り替える。端末の時刻の変更に備えて、長くても 1 分ごとに確かめる */
+  function watchDay() {
+    checkDay();
+    const n = new Date();
+    const midnight = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+    setTimeout(watchDay, Math.min(60000, midnight - n + 20));
+  }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') saveNow();
     else {
       const n = state.trash.length;
       purgeTrash();
       if (n !== state.trash.length) saveNow();
-      // 日付が変わっていたら、定期の件数と表示を更新する
-      const d = todayKey();
-      if (d !== lastDay) {
-        lastDay = d;
-        updateBadges();
-        if (state.activeId === REC_ID && !overlays.length) { renderRecurring(); scrollRecToNext(); }
-      }
+      checkDay();
     }
   });
   window.addEventListener('pagehide', saveNow);
@@ -1859,6 +2193,8 @@
   render();
   centerActiveTab(false);
   if (state.activeId === REC_ID) scrollRecToNext();
+
+  watchDay();
 
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then((p) => { if (!p) navigator.storage.persist(); }).catch(() => {});
