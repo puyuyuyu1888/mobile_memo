@@ -571,6 +571,22 @@ textarea.text {
 .chip.on { background: rgba(244, 143, 177, .18); border-color: var(--pink); color: var(--pink); }
 .rule-summary { margin: 4px 8px 0; font-size: 15px; color: var(--pink); }
 
+/* ---------- 更新履歴 ---------- */
+.menu-version { padding: 10px 24px 4px; font-size: 12px; color: #6f7377; }
+.log-card { padding: 14px 18px 12px; }
+.log-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
+.log-version { font-size: 17px; font-weight: 500; }
+.log-date { font-size: 13px; color: var(--text-sub); }
+.log-current {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(244, 143, 177, .18);
+  color: var(--pink);
+  font-size: 11px;
+}
+.log-list { margin: 0; padding-left: 20px; }
+.log-list li { margin: 4px 0; font-size: 14px; line-height: 1.6; color: var(--text); }
+
 /* ---------- ダイアログ ---------- */
 .dialog-box {
   position: absolute;

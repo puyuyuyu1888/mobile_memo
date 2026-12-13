@@ -5,6 +5,8 @@
    * ========================================================= */
   const STORAGE_KEY = 'memo-app-data';
   const DATA_VERSION = 3;
+  const CHANGELOG = self.CHANGELOG || []; // changelog.js（更新履歴）。先頭がアプリのバージョン
+  const APP_VERSION = CHANGELOG.length ? CHANGELOG[0].version : '';
   const REC_ID = 'recurring';
   const REC_TAB = { id: REC_ID, type: 'recurring', title: '定期' };
   const DAILY_ID = 'daily';
@@ -32,6 +34,7 @@
     list: 'M22 7h-9v2h9V7zm0 8h-9v2h9v-2zM5.54 11L2 7.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 11zm0 8L2 15.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 19z',
     edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
     back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
+    history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
   };
 
   const uid = () =>
@@ -1389,6 +1392,7 @@
     { label: 'ゴミ箱', icon: 'trash', run: (s) => showTrashView(s) },
     { label: 'エクスポート', icon: 'download', run: (s) => { exportData(); s.close(); } },
     { label: 'インポート', icon: 'upload', run: () => importInput.click() },
+    { label: '更新履歴', icon: 'history', run: () => openChangelog() },
   ];
 
   function sheetItem(iconName, label, onclick, disabled) {
@@ -1398,7 +1402,19 @@
   function openMenu() {
     const s = openSheet();
     s.set(h('div', { class: 'sheet-scroll' }, MENU_ITEMS.map((m) =>
-      sheetItem(m.icon, m.label, () => m.run(s), m.disabled && m.disabled()))));
+      sheetItem(m.icon, m.label, () => m.run(s), m.disabled && m.disabled())),
+      APP_VERSION ? h('div', { class: 'menu-version', text: `バージョン ${APP_VERSION}` }) : null));
+  }
+
+  /** 更新履歴の画面（見るだけ）。メニューの上に開き、戻るとメニューに戻る */
+  function openChangelog() {
+    const scr = openScreen('更新履歴');
+    scr.body.append(...CHANGELOG.map((c, i) => h('section', { class: 'card log-card' },
+      h('div', { class: 'log-head' },
+        h('span', { class: 'log-version', text: c.version }),
+        h('span', { class: 'log-date', text: c.date.replaceAll('-', '/') }),
+        i === 0 ? h('span', { class: 'log-current', text: '現在のバージョン' }) : null),
+      h('ul', { class: 'log-list' }, c.changes.map((x) => h('li', { text: x }))))));
   }
 
   function showNewView(s) {

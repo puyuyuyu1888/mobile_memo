@@ -1,9 +1,12 @@
 // Service Worker：アプリ本体をキャッシュしてオフラインで動作させる
-// アプリを更新したら CACHE の番号を上げる
-const CACHE = 'memo-v6';
+// キャッシュ名は更新履歴（changelog.js）の先頭のバージョンから作る。
+// changelog.js が変わると、ブラウザがこの Service Worker の更新を検知する
+importScripts('./changelog.js');
+const CACHE = 'memo-v' + self.CHANGELOG[0].version;
 const ASSETS = [
   './',
   './index.html',
+  './changelog.js',
   './style.css',
   './app.js',
   './manifest.webmanifest',
